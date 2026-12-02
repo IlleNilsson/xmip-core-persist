@@ -75,6 +75,10 @@ secret = { workspace = true, features = ["test-support"] }
 # A certificate authority and the certificates it issues, for the tests of
 # a node and a Storage node over mutual TLS. Test-only.
 rcgen = "0.14"
+# Peers that hold a Storage node's listener up rather than ask it anything,
+# silent or dribbling, the estate's one (`net::fixture::holding`).
+# Test-only.
+net = { workspace = true, features = ["test-support"] }
 # The timing program's wakes, held beside the plain wake measured in the
 # same rounds (`xcore::latency`). Test-only.
 xcore = { workspace = true, features = ["test-support"] }

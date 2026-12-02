@@ -1,4 +1,7 @@
-//! A Storage node's server stopped while a node keeps asking it.
+//! A Storage node's server stopped while a node keeps asking it; and its
+//! listener held to its counts (`bounded`).
+
+mod bounded;
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,12 +25,11 @@ const BOUND: Duration = Duration::from_secs(5);
 /// one connection, kept between its questions.
 const ANSWERED: usize = 8;
 
-/// A Storage node's server over Xmip Storage in memory, and a node reaching
-/// it alone.
-fn served() -> (StorageServer, StorageClient) {
+/// Xmip Storage in memory.
+fn storage() -> Arc<dyn XmipStorage> {
     let keys = Held::new(secret::fixture::Memory::default());
     let kek = KekName::new("storage").expect("a name");
-    let storage: Arc<dyn XmipStorage> = Arc::new(
+    Arc::new(
         Embedded::open(
             Memory::default(),
             Memory::default(),
@@ -36,18 +38,29 @@ fn served() -> (StorageServer, StorageClient) {
             &kek,
         )
         .expect("opened"),
-    );
-    let authority = Authority::new();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
-    let server =
-        StorageServer::start(storage, listener, &authority.issue(&authority)).expect("served");
-    let node = StorageClient::new(
+    )
+}
+
+/// A node reaching `server` alone, presenting a certificate `authority`
+/// issued.
+fn node(server: &StorageServer, authority: &Authority) -> StorageClient {
+    StorageClient::new(
         &[server.address().to_string()],
-        &authority.issue(&authority),
+        &authority.issue(authority),
         TIMEOUT,
         PASS_OVER,
     )
-    .expect("a node");
+    .expect("a node")
+}
+
+/// A Storage node's server over Xmip Storage in memory, and a node reaching
+/// it alone.
+fn served() -> (StorageServer, StorageClient) {
+    let authority = Authority::new();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let server =
+        StorageServer::start(storage(), listener, &authority.issue(&authority)).expect("served");
+    let node = node(&server, &authority);
     (server, node)
 }
 

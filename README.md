@@ -396,7 +396,23 @@ and 9).
   each a frame of `xmip-core-library-net`'s (`net::frame`) holding the
   record in its one binary form, `xmip-core-library-codec`'s
   `codec::form::Form`, the form either database seals it in; a thread per
-  connection, synchronous. A stop ends each connection at its next read,
+  connection, synchronous. Its listener is bounded as every listener of
+  Xmip's own parts is (`net::accepting`, `tls::bounded`;
+  `storage/server/accepting.rs`): at most `[tuning] storage_connections`
+  at once (1,024), `storage_handshakes` of them in their handshake (64),
+  a connection past either closed as it is accepted, each handshake done
+  within `storage_handshake` in all (five seconds), however it is read,
+  before a request is read, and a failed accept asked again after a pause
+  that doubles, 1 ms to 100 ms (`storage::LISTENER`, the defaults;
+  `StorageServer::limit`, the node's). While it closes connections past a
+  count it says so (`StorageServer::refusing`), which its node publishes
+  at `<node>/storage`. A stop ends a handshake in progress at its next
+  look, every 50 ms, and joins every connection's thread. Until 2026-12-02
+  each connection had a thread before TLS said who called, its handshake
+  read inside the request loop, so a peer saying nothing held a thread for
+  good, and a failed accept was asked again at once (the outside review of
+  2026-11-28, on unbounded accepts; ADR-0031, amendment 2026-12-02). A stop ends
+  each connection at its next read,
   the question in hand answered, so a node asking again as soon as it is
   answered never holds the stop (ADR-0056, amendment 2026-11-12, *a
   Storage node's stop ends a connection its node keeps asking on*). It

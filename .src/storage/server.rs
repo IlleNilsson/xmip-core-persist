@@ -1,7 +1,10 @@
 //! A Storage node serving Xmip Storage: every connection mutual TLS
 //! through Xmip's own TLS (ADR-0063, amendment 2026-10-01), every request
 //! answered by the operations of the databases behind it, a thread per
-//! connection, synchronous, with no async runtime.
+//! connection, synchronous, with no async runtime. It takes at most so many
+//! connections at once, and so many of them in their handshake, each
+//! handshake done within its deadline before a request is read
+//! (`accepting`; ADR-0031, amendment 2026-12-02).
 //!
 //! The protocol inside the TLS is agreed in its handshake by its own
 //! identifier, [`ALPN`] (RFC 7301), so a client that speaks something else
@@ -17,7 +20,6 @@
 //! certificate, which reaches a node's operate listener, is refused here in
 //! words and its connection closed.
 
-use std::io::{ErrorKind, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,17 +28,21 @@ use std::time::Duration;
 use xcore::lock::Locked;
 
 use authorize::plane;
+use net::accepting::{Counts, Limits, Taken};
 
 use super::XmipStorage;
 use super::standby::{Follower, Standing, StorageNode};
 use super::wire::{self, Answer, Request};
 use crate::PersistError;
+pub use accepting::LISTENER;
+use accepting::{Accepting, accept, refused};
 use admitted::{RULES, caller};
 use answer::{ahead, answer, kept};
 pub use counted::Peer;
 use counted::{Asked, Peers};
 pub use waiters::HOLD;
 use waiters::Waiters;
+use watched::Watched;
 
 /// The application protocol a node and a Storage node agree in the TLS
 /// handshake: this wire, its first version.
@@ -52,20 +58,23 @@ const WAKE: Duration = Duration::from_secs(1);
 /// idle connection. A shutdown of the socket would not do it: Windows
 /// leaves a blocked receive waiting until the peer closes, and a node keeps
 /// its connections open. A standby waiting for its primary's next frame
-/// looks as often (`standby::follow`).
+/// looks as often (`standby::follow`), and so does a handshake in progress
+/// (`tls::bounded`).
 pub(crate) const WATCH: Duration = Duration::from_millis(50);
 
 /// The most a write of an answer waits on a node that does not read it.
 const WRITE: Duration = Duration::from_secs(30);
 
-/// The threads serving connections, so a stop can wait for each.
+mod accepting;
 mod admitted;
 mod answer;
 mod counted;
 #[cfg(test)]
 mod tests;
 mod waiters;
+mod watched;
 
+/// The threads serving connections, so a stop can wait for each.
 type Served = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
 /// A Storage node's server, running until it is stopped.
@@ -73,6 +82,7 @@ pub struct StorageServer {
     address: SocketAddr,
     peers: Arc<Peers>,
     waiters: Arc<Waiters>,
+    counts: Arc<Counts>,
     stopping: Arc<AtomicBool>,
     accepting: Option<JoinHandle<()>>,
     served: Served,
@@ -130,27 +140,34 @@ impl StorageServer {
     ) -> Result<Self, PersistError> {
         let peers = Arc::clone(&serving.peers);
         let waiters = Arc::clone(&serving.waiters);
-        let storage = Arc::new(serving);
         let failed = |reason: String| PersistError::engine("xmip-storage", reason);
         let config =
             tls::alpn::selecting(identity.server().map_err(|e| failed(e.message))?, &[ALPN]);
-        let config = Arc::new(config);
         let address = listener.local_addr().map_err(|e| failed(e.to_string()))?;
-        let stopping = Arc::new(AtomicBool::new(false));
-        let served: Served = Arc::default();
-        let accepting = {
-            let (stopping, served) = (Arc::clone(&stopping), Arc::clone(&served));
-            std::thread::Builder::new()
-                .name("xmip-storage-accept".to_string())
-                .spawn(move || accept(&listener, &storage, &config, &stopping, &served))
-                .map_err(|e| failed(e.to_string()))?
+        let accepting = Accepting {
+            serving: Arc::new(serving),
+            config: Arc::new(config),
+            counts: Arc::new(Counts::new(LISTENER)),
+            stopping: Arc::new(AtomicBool::new(false)),
+            served: Arc::default(),
         };
+        let (counts, stopping) = (
+            Arc::clone(&accepting.counts),
+            Arc::clone(&accepting.stopping),
+        );
+        let served = Arc::clone(&accepting.served);
+        let thread = std::thread::Builder::new()
+            .name("xmip-storage-accept".to_string())
+            // bounded: a listening Storage node waits as long as it runs; a stop wakes it
+            .spawn(move || accept(|| listener.accept(), &accepting))
+            .map_err(|e| failed(e.to_string()))?;
         Ok(Self {
             address,
             peers,
             waiters,
+            counts,
             stopping,
-            accepting: Some(accepting),
+            accepting: Some(thread),
             served,
         })
     }
@@ -175,6 +192,21 @@ impl StorageServer {
     /// node's `[tuning] storage_wait` ([`HOLD`] where it does not say).
     pub fn hold_waits(&self, most: Duration) {
         self.waiters.hold(most);
+    }
+
+    /// Bound it by `limits` from the next connection on: the Storage
+    /// node's `[tuning] storage_connections`, `storage_handshakes` and
+    /// `storage_handshake` ([`LISTENER`] where it does not say).
+    pub fn limit(&self, limits: Limits) {
+        self.counts.limit(limits);
+    }
+
+    /// What it says while it closes every connection past a count, since
+    /// it last took one: what its node publishes of its Xmip Storage. None
+    /// while it takes each.
+    #[must_use]
+    pub fn refusing(&self) -> Option<String> {
+        self.counts.refusing().map(refused)
     }
 
     /// Stop: no connection accepted after, every one served ended, every
@@ -247,61 +279,43 @@ impl Serving {
     }
 }
 
-fn accept(
-    listener: &TcpListener,
-    storage: &Arc<Serving>,
-    config: &Arc<tls::ServerConfig>,
-    stopping: &Arc<AtomicBool>,
-    served: &Served,
-) {
-    loop {
-        // bounded: a listening Storage node waits as long as it runs; a stop wakes it
-        let accepted = listener.accept();
-        if stopping.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok((connection, peer)) = accepted else {
-            continue;
-        };
-        let settled = connection
-            .set_nodelay(true)
-            .and_then(|()| connection.set_read_timeout(Some(WATCH)))
-            .and_then(|()| connection.set_write_timeout(Some(WRITE)));
-        if settled.is_err() {
-            continue;
-        }
-        let (storage, config) = (Arc::clone(storage), Arc::clone(config));
-        let stopping = Arc::clone(stopping);
-        let Ok(thread) = std::thread::Builder::new()
-            .name("xmip-storage-connection".to_string())
-            .spawn(move || serve((connection, peer), &config, &storage, &stopping))
-        else {
-            continue;
-        };
-        let mut served = served.locked();
-        served.retain(|thread| !thread.is_finished());
-        served.push(thread);
-    }
-}
-
-/// One connection, one request after another, until the node hangs up or
-/// the server stops, each admitted by [`RULES`] before it is read further.
-/// A standby asking to follow is handed the primary's writes on it until
-/// either ends it.
+/// One connection, its handshake finished within `taken`'s deadline in
+/// all and counted until it has, then one request after another until the
+/// node hangs up or the server stops, each admitted by [`RULES`] before it
+/// is read further; the connection counted until it ends. A standby asking
+/// to follow is handed the primary's writes on it until either ends it.
 fn serve(
     (connection, peer): (TcpStream, SocketAddr),
+    taken: Taken,
     config: &Arc<tls::ServerConfig>,
     serving: &Serving,
     stopping: &AtomicBool,
 ) {
-    let Ok(guarded) = tls::server(connection, Arc::clone(config)) else {
+    let Taken {
+        connection: _counted,
+        handshake,
+        within,
+    } = taken;
+    let Ok(mut guarded) = tls::server(connection, Arc::clone(config)) else {
         return;
     };
+    let stopped = || stopping.load(Ordering::SeqCst);
+    if tls::bounded::handshaken(&mut guarded, within, (WATCH, &stopped)).is_err() {
+        return;
+    }
+    drop(handshake);
+    let settled = guarded
+        .sock
+        .set_read_timeout(Some(WATCH))
+        .and_then(|()| guarded.sock.set_write_timeout(Some(WRITE)));
+    if settled.is_err() {
+        return;
+    }
     let mut watched = Watched { guarded, stopping };
     let mut proven = None;
     while let Ok(Some(request)) = wire::receive::<Request>(&mut watched) {
-        // Read once the first request is: the handshake has finished by then,
-        // and its counter resolved with it.
+        // Read once the first request is, so a connection that asks
+        // nothing is counted against no node.
         let ((who, standing), counted) = proven.get_or_insert_with(|| {
             let (who, standing) = caller(&watched.guarded);
             let counted = serving.peers.of(who.as_deref(), standing);
@@ -363,32 +377,6 @@ fn serve(
             && wire::send(&mut watched.guarded, &kept(&durable)).is_err()
         {
             return;
-        }
-    }
-}
-
-/// A connection read until the server stops: looked at before every read,
-/// so one whose node asks again as soon as it is answered ends at its next
-/// question, its last answered; and a read that waited [`WATCH`] with
-/// nothing come is tried again, where the server is not stopping. Nothing
-/// read is lost by it: what TLS has taken off the socket it keeps until it
-/// is read.
-struct Watched<'a> {
-    guarded: tls::GuardedServer,
-    stopping: &'a AtomicBool,
-}
-
-impl Read for Watched<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        loop {
-            if self.stopping.load(Ordering::SeqCst) {
-                return Err(ErrorKind::ConnectionAborted.into());
-            }
-            match self.guarded.read(buffer) {
-                Err(error)
-                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                read => return read,
-            }
         }
     }
 }
