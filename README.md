@@ -506,7 +506,17 @@ and 9).
   naming its successor, and the successor holds what it is asked from its
   answer until it serves. Only a Storage node listed follows, by the
   certificate it proves, the leaf the primary kept as that one presented
-  it, its place the primary's to work out (`standby/proven.rs`). The former primary
+  it, its place the primary's to work out (`standby/proven.rs`). Only a
+  caller that proved a node is looked for among them: a certificate of
+  another authority is refused by its handshake, and a person's in words,
+  neither ever having the primary ask anyone (`server/admitted.rs`). A
+  node whose leaf none presented when last asked has each asked again, one
+  round at a time and none within `[tuning] storage_silence` of the last,
+  since a primary asks each that often anyway; a `follow` refused
+  meanwhile is refused as not listed, asking none (open problem 160;
+  ADR-0056, amendment 2026-12-02; `standby/tests/admitted.rs`). Until
+  2026-12-02 every refused `follow`, a person's included, had the primary
+  handshake with each one listed. The former primary
   keeps its positions again, so it follows its successor on from where it
   stopped, never copied whole. A standby is following
   (`StorageNode::is_following`) only once its primary has handed it a frame

@@ -16,7 +16,9 @@
 //! person's, which authenticates a client alone (ADR-0034) — asks Xmip
 //! Storage anything, the secrets' operations named apart; and only a
 //! Storage node listed, by the certificate it presents, follows the primary
-//! (`standby::proven`; ADR-0056, amendment 2026-11-24). A person's
+//! (`standby::proven`; ADR-0056, amendment 2026-11-24), a caller looked for
+//! among those listed only once it proved a node (`admitted`; amendment
+//! 2026-12-02). A person's
 //! certificate, which reaches a node's operate listener, is refused here in
 //! words and its connection closed.
 
@@ -322,7 +324,8 @@ fn serve(
             ((who, standing), counted)
         });
         // Following the primary is a Storage node's alone, proven by the
-        // certificate it presents, never by what it says (open problem 135).
+        // certificate it presents, never by what it says (open problem 135),
+        // and only a node is looked for among those listed (open problem 160).
         let (asking, place) = match (&request, &serving.node) {
             (Request::Follow(_), Some(node)) => {
                 admitted::storage_node(&watched.guarded, node, *standing)
@@ -331,10 +334,7 @@ fn serve(
         };
         if let Err(refused) = plane::admit(who.as_deref(), asking, request.operation(), RULES) {
             let refused = match request {
-                Request::Follow(_) => format!(
-                    "{refused}: it is none of the Storage nodes listed, by the certificate it \
-                     proved"
-                ),
+                Request::Follow(_) => admitted::refused_to_follow(&refused, *standing),
                 _ => refused,
             };
             let _ = wire::send(&mut watched.guarded, &Answer::Failed(refused));

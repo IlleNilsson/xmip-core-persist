@@ -173,6 +173,9 @@ pub struct StorageNode {
     /// last asked its standing: what one proves itself by to follow
     /// ([`proven`]).
     presented: Mutex<Vec<Option<Vec<u8>>>>,
+    /// Its asking every one listed again, for a leaf none presented: one
+    /// round at a time, none within a silence of the last ([`proven`]).
+    asked_again: proven::AskedAgain,
     /// What it tells each time its standing changes: its node publishes at
     /// once (open problem 140).
     telling: Mutex<Option<Told>>,
@@ -270,6 +273,7 @@ impl StorageNode {
             shipping: AtomicUsize::new(0),
             successor: Mutex::new(None),
             presented: Mutex::new(vec![None; listed.len()]),
+            asked_again: proven::AskedAgain::default(),
             telling: Mutex::new(None),
         }))
     }

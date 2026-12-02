@@ -9,10 +9,8 @@
 
 use std::sync::atomic::Ordering;
 
+use super::admitted::{asking_to_follow, refusal};
 use super::*;
-use crate::storage::server::ALPN;
-use crate::storage::standby::Follow;
-use crate::storage::wire::{self, Answer, Request};
 
 #[test]
 fn a_successor_keeping_its_epoch_past_the_silence_leaves_one_primary_of_the_epoch() {
@@ -88,26 +86,9 @@ fn asked_to_follow(
     identity: &tls::Identity,
     primary: &StorageNode,
 ) -> (bool, Option<String>) {
-    let tcp = net::connect(address, Some(Duration::from_secs(2))).expect("connected");
-    tcp.set_read_timeout(Some(Duration::from_secs(2)))
-        .expect("bounded");
-    let config = Arc::new(tls::alpn::offering(
-        identity.client().expect("a client"),
-        &[ALPN],
-    ));
-    let mut connection = tls::client_with("127.0.0.1", tcp, config).expect("a handshake");
-    let asked = Follow {
-        epoch: 0,
-        history: 0,
-        next: [1; 3],
-    };
-    wire::send(&mut connection, &Request::Follow(asked)).expect("asked");
+    let mut connection = asking_to_follow(address, identity);
     let listed = until(timings().beat * 10, || primary.followers().len() > 1);
-    let refused = match wire::receive::<Answer>(&mut connection) {
-        Ok(Some(Answer::Failed(refused))) => Some(refused),
-        _ => None,
-    };
-    (listed, refused)
+    (listed, refusal(&mut connection))
 }
 
 #[test]

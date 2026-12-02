@@ -56,18 +56,27 @@ fn served(
 /// [`served`], bounded by `timings`.
 fn served_by(
     own: &Own,
-    (listener, listed): (TcpListener, &[String]),
+    at: (TcpListener, &[String]),
     authority: &Authority,
     timings: Timings,
 ) -> (Arc<StorageNode>, StorageServer) {
-    let identity = authority.issue(authority);
+    presenting(own, at, &authority.issue(authority), timings)
+}
+
+/// [`served_by`], presenting `identity` to the others and to whoever asks.
+fn presenting(
+    own: &Own,
+    (listener, listed): (TcpListener, &[String]),
+    identity: &tls::Identity,
+    timings: Timings,
+) -> (Arc<StorageNode>, StorageServer) {
     let keys = (
         Arc::clone(&own.keys),
         KekName::new("storage").expect("a name"),
     );
-    let node = StorageNode::new(own.engines.clone(), keys, listed, &identity, timings)
+    let node = StorageNode::new(own.engines.clone(), keys, listed, identity, timings)
         .expect("a Storage node");
-    let server = StorageServer::several(&node, listener, &identity).expect("served");
+    let server = StorageServer::several(&node, listener, identity).expect("served");
     (node, server)
 }
 
@@ -352,6 +361,7 @@ fn a_standby_is_not_promoted_while_its_primary_is_gone_and_one_is_once_every_one
     two_server.stop();
 }
 
+mod admitted;
 mod bootstrap;
 mod costs;
 mod due;

@@ -28,19 +28,36 @@ pub(crate) const RULES: &[Rule] = &[
     Rule::new("write", "*", NODE),
 ];
 
-/// The standing of a node of `standing` that proved, on `guarded`, the
+/// The standing of a caller of `standing` that proved, on `guarded`, the
 /// certificate a Storage node `node` lists presents: a Storage node's, and
 /// its place among those listed, worked out by `node` and never said by the
-/// caller (`standby::proven`); as it is otherwise.
+/// caller (`standby::proven`); as it is otherwise. Whether it is a node is
+/// asked first: its handshake refused a certificate of another authority,
+/// and one of no node's standing — a person's — is never looked for among
+/// those listed, so it never has `node` ask them again (open problem 160).
 pub(super) fn storage_node(
     guarded: &tls::GuardedServer,
     node: &StorageNode,
     standing: u8,
 ) -> (u8, Option<usize>) {
+    if standing != NODE {
+        return (standing, None);
+    }
     let leaf = guarded.conn.peer_certificates().and_then(<[_]>::first);
     match leaf.and_then(|leaf| node.listed_as(leaf.as_ref())) {
-        Some(place) if standing == NODE => (STORAGE, Some(place)),
-        _ => (standing, None),
+        Some(place) => (STORAGE, Some(place)),
+        None => (standing, None),
+    }
+}
+
+/// Why a caller of `standing` may not follow, `refused` by the plane: a
+/// node none of the Storage nodes listed is, by the certificate it proved,
+/// or a caller that is no node at all.
+pub(super) fn refused_to_follow(refused: &str, standing: u8) -> String {
+    if standing == NODE {
+        format!("{refused}: it is none of the Storage nodes listed, by the certificate it proved")
+    } else {
+        format!("{refused}: it is no node, by the certificate it proved")
     }
 }
 

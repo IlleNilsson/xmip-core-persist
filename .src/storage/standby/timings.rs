@@ -9,9 +9,10 @@ use std::time::Duration;
 pub const BEAT: Duration = Duration::from_millis(100);
 
 /// How long a Storage node waits to hear from another — the standing it
-/// asks for, its primary's next write or beat — and how often a primary
-/// asks the others what they are, where the node's `[tuning]
-/// storage_silence` does not say.
+/// asks for, its primary's next write or beat — how often a primary asks
+/// the others what they are, and the least time between two rounds of
+/// asking them again for a node's certificate none presented (`proven`),
+/// where the node's `[tuning] storage_silence` does not say.
 pub const SILENCE: Duration = Duration::from_secs(1);
 
 /// The most bytes of each database's writes a Storage node keeps for a
@@ -25,8 +26,9 @@ pub struct Timings {
     /// How often a primary beats to an idle standby.
     pub beat: Duration,
     /// How long it waits to hear from another — a standing asked, its
-    /// primary's next write or beat — and how often a primary asks the
-    /// others what they are.
+    /// primary's next write or beat — how often a primary asks the others
+    /// what they are, and the least time between two rounds of asking them
+    /// again for a node's certificate none presented.
     pub silence: Duration,
     /// What bounds each connect and each read of another.
     pub timeout: Duration,
