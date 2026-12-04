@@ -3,7 +3,7 @@ name = "xmip-core-persist"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-persist"
+repository = "https://github.com/xmip-io/xmip-core-persist"
 description = "Durable storage for Xmip runtime state, every record encrypted and authenticated before an engine sees it (ADR-0063)."
 
 [lib]

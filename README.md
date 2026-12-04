@@ -765,4 +765,4 @@ data key per store until the key home designs it.
 
 `cargo clippy --all-targets -- -D warnings` and `cargo test`, here and in each
 engine. The workflow is manual-only and calls the versioned shared workflow
-at `IlleNilsson/.github@v1`.
+at `xmip-io/.github@v1`.
